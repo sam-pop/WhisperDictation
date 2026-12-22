@@ -174,6 +174,7 @@ process.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
 process.arguments = ["-c", "icns", iconsetPath, "-o", outputDir + "/AppIcon.icns"]
 try! process.run()
 process.waitUntilExit()
+guard process.terminationStatus == 0 else { exit(1) }
 
 // Cleanup iconset
 try? FileManager.default.removeItem(atPath: iconsetPath)
