@@ -30,7 +30,6 @@ final class DictationEngine {
     private let textInjector = TextInjector()
     private let soundFeedback = SoundFeedback()
     private var hotkeyMonitor: HotkeyMonitor?
-    private var isHotkeyPaused = false
 
     private let minRecordingDuration: TimeInterval = 0.3
     private var recordingStartTime: Date?
@@ -90,8 +89,8 @@ final class DictationEngine {
 
     func restartHotkeyMonitor() {
         cancelPendingToggle()
+        // Same monitor, so a pause and any keys still held survive the restart.
         hotkeyMonitor?.stop()
-        setupHotkeyMonitor()
         hotkeyMonitor?.start()
     }
 
@@ -180,20 +179,16 @@ final class DictationEngine {
             onKeyDown: { [weak self] in self?.handleKeyDown() },
             onKeyUp: { [weak self] in self?.handleKeyUp() }
         )
-        // A restart (Accessibility just granted) must not end the recorder's pause.
-        if isHotkeyPaused { hotkeyMonitor?.pause() }
     }
 
     /// Turn the hotkey off while Settings records or changes it; releases it if held.
     func pauseHotkey() {
-        isHotkeyPaused = true
         cancelPendingToggle()
         hotkeyMonitor?.pause()
     }
 
     /// - Parameter code: the key the recorder just took, still held down.
     func resumeHotkey(swallowing code: Int? = nil) {
-        isHotkeyPaused = false
         hotkeyMonitor?.resume(swallowing: code)
     }
 

@@ -121,7 +121,7 @@ final class HotkeyMonitor {
     private func releaseIfHeld() {
         os_unfair_lock_lock(lock)
         let wasHeld = isKeyHeld || combo.isHeld
-        if isKeyHeld, !isModifierKey { combo.consumedKey = Int(monitoredKeyCode) }
+        if isKeyHeld, !isModifierKey { combo.consumedKeys.insert(Int(monitoredKeyCode)) }
         isKeyHeld = false
         combo.isHeld = false
         combo.isFnHeld = false  // its release may be lost; require a fresh press
@@ -144,7 +144,7 @@ final class HotkeyMonitor {
     func resume(swallowing code: Int? = nil) {
         os_unfair_lock_lock(lock)
         isPaused = false
-        if let code, !KeyCodeNames.isModifier(code) { combo.consumedKey = code }
+        if let code, !KeyCodeNames.isModifier(code) { combo.consumedKeys.insert(code) }
         os_unfair_lock_unlock(lock)
     }
 
@@ -197,7 +197,9 @@ final class HotkeyMonitor {
 
         os_unfair_lock_lock(lock)
         let paused = isPaused
+        let isOldTail = paused && combo.consumeTail(type: type, keyCode: Int(keyCode), isRepeat: isRepeat)
         os_unfair_lock_unlock(lock)
+        if isOldTail { return nil }
         if paused { return Unmanaged.passUnretained(event) }
 
         let hotkey = AppSettings.shared.hotkey
@@ -274,18 +276,18 @@ final class HotkeyMonitor {
         struct Result: Equatable { var edge: Edge?; var swallow: Bool }
 
         var isHeld = false
-        /// A regular key whose down was swallowed, so its repeats and up must be too,
-        /// even after the modifier is released or the hotkey changed. Otherwise it
+        /// Regular keys whose down was swallowed, so their repeats and up must be too,
+        /// even after the modifier is released or the hotkey changed. Otherwise they
         /// would start typing.
-        var consumedKey: Int?
+        var consumedKeys: Set<Int> = []
         /// Fn's own state: macOS also sets the Fn flag on F-key and arrow events.
         var isFnHeld = false
 
-        /// True if the event is a repeat or the key-up of `consumedKey`.
+        /// True if the event is a repeat or the key-up of a consumed key.
         mutating func consumeTail(type: CGEventType, keyCode: Int, isRepeat: Bool) -> Bool {
-            guard keyCode == consumedKey, type == .keyDown || type == .keyUp else { return false }
+            guard consumedKeys.contains(keyCode), type == .keyDown || type == .keyUp else { return false }
             if type == .keyDown, isRepeat { return true }
-            consumedKey = nil  // up, or a fresh down whose up was missed
+            consumedKeys.remove(keyCode)  // up, or a fresh down whose up was missed
             return type == .keyUp
         }
 
@@ -319,7 +321,7 @@ final class HotkeyMonitor {
                 let matches = modifierDown && hasNoExtraModifiers(flags, hotkey)
                 if isRepeat { return Result(edge: nil, swallow: isTail) }  // a repeat never presses
                 guard matches else { return Result(edge: nil, swallow: false) }
-                consumedKey = keyCode
+                consumedKeys.insert(keyCode)
                 guard !isHeld else { return Result(edge: nil, swallow: true) }
                 isHeld = true
                 return Result(edge: .press, swallow: true)

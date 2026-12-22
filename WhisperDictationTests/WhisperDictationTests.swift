@@ -1055,6 +1055,22 @@ final class HotkeyComboTests: XCTestCase {
         }
     }
 
+    /// The old hotkey is still down when recording starts, and may outlast the new one.
+    func testOldKeysTailIsSwallowedDuringAndAfterRecording() {
+        withHotkey(Hotkey(keyCode: 49)) { m in
+            XCTAssertFalse(tap(m, .keyDown, 49, []))
+            m.pause()
+            XCTAssertFalse(tap(m, .keyDown, 49, [], isRepeat: true))
+            XCTAssertTrue(tap(m, .keyDown, 2, []))
+            AppSettings.shared.hotkey = Hotkey(keyCode: 2)
+            m.resume(swallowing: 2)
+            m.stop()  // Accessibility granted just now: the engine restarts the same monitor
+            XCTAssertFalse(tap(m, .keyUp, 2, []))
+            XCTAssertFalse(tap(m, .keyUp, 49, []))
+            XCTAssertTrue(tap(m, .keyUp, 49, []))
+        }
+    }
+
     /// Fn's release can be lost with the tap; afterwards F5 alone must not trigger.
     func testPauseForgetsFn() {
         withHotkey(Hotkey(keyCode: 96, modifier: 63)) { m in
