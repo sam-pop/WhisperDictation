@@ -84,7 +84,7 @@ app: $(BUILD_DIR)/WhisperDictation
 		/usr/libexec/PlistBuddy -c "Set :LSMinimumSystemVersion $(MIN_MACOS)" "$(APP_BUNDLE)/Contents/Info.plist"
 	@echo "APPL????" > "$(APP_BUNDLE)/Contents/PkgInfo"
 	@# Generate app icon
-	@python3 scripts/generate-icon.py "$(APP_BUNDLE)/Contents/Resources" 2>/dev/null || true
+	@python3 scripts/generate-icon.py "$(APP_BUNDLE)/Contents/Resources"
 	@# Ad-hoc code sign so macOS will run it
 	@codesign --force --deep --sign - "$(APP_BUNDLE)"
 	@echo "Built $(APP_BUNDLE)"
