@@ -13,6 +13,7 @@ final class AppSettings: ObservableObject, @unchecked Sendable {
 
     private enum Key: String {
         case hotkeyKeyCode
+        case hotkeyModifier
         case hotkeyMode
         case toggleHoldDuration
         case selectedModel
@@ -33,6 +34,15 @@ final class AppSettings: ObservableObject, @unchecked Sendable {
     var hotkeyKeyCode: Int {
         get { defaults.object(forKey: Key.hotkeyKeyCode.rawValue) as? Int ?? 61 } // 61 = right Option
         set { defaults.set(newValue, forKey: Key.hotkeyKeyCode.rawValue); objectWillChange.send() }
+    }
+
+    /// The full hotkey: `hotkeyKeyCode` plus the optional modifier held with it.
+    var hotkey: Hotkey {
+        get { Hotkey(keyCode: hotkeyKeyCode, modifier: defaults.object(forKey: Key.hotkeyModifier.rawValue) as? Int) }
+        set {
+            defaults.set(newValue.modifier, forKey: Key.hotkeyModifier.rawValue) // nil removes it
+            hotkeyKeyCode = newValue.keyCode
+        }
     }
 
     var hotkeyMode: HotkeyMode {

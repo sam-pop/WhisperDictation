@@ -215,7 +215,7 @@ struct MenuBarView: View {
     }
 
     private var hotkeyLabel: String {
-        KeyCodeNames.shortLabel(for: settings.hotkeyKeyCode)
+        KeyCodeNames.shortLabel(for: settings.hotkey, layoutFallback: KeyCodeNames.layoutName)
     }
 }
 

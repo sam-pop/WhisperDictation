@@ -45,7 +45,7 @@ WhisperDictation is a **free, open-source macOS dictation app** -- a local alter
 - **Smart grammar correction** -- auto-capitalizes sentences, fixes 100+ acronym/term casings (api->API, javascript->JavaScript), adds punctuation
 - **Number word conversion** -- "two four six eight" becomes "2,468", "three hundred forty two" becomes "342"
 - **Multiple Whisper models** -- Base (142 MB, fastest), Small (466 MB, balanced), Medium (1.5 GB, most accurate)
-- **Configurable hotkey** -- right Option by default, rebind to any key
+- **Configurable hotkey** -- right Option by default, rebind to any key or a two-key combo (e.g. Left Control + Space)
 - **Sound feedback** -- subtle audio cues for recording start, stop, and completion
 - **Polished native UI** -- SwiftUI menu bar app with sidebar settings, dark/light mode support
 - **Open source** -- MIT licensed, no telemetry, no analytics
