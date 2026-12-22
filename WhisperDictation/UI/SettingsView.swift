@@ -408,8 +408,7 @@ private struct HotkeyRecorder: View {
                 ForEach(KeyCodeNames.presets, id: \.code) { preset in
                     let presetHotkey = Hotkey(keyCode: preset.code, modifier: nil)
                     Button {
-                        hotkey = presetHotkey
-                        stopRecording()
+                        assign(presetHotkey)
                     } label: {
                         Text(preset.pill)
                             .font(.system(size: 11, weight: .medium))
@@ -450,6 +449,9 @@ private struct HotkeyRecorder: View {
         // before this monitor ever saw it.
         engine.stopMonitoring()
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            // Dictation still being typed by this app is not a key press.
+            if let pid = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID),
+               HotkeyMonitor.isOwnEvent(sourcePID: pid) { return event }
             let code = Int(event.keyCode)
             let recorded: Hotkey?
             if event.type == .keyDown {
@@ -459,12 +461,18 @@ private struct HotkeyRecorder: View {
                 recorded = recording.modifierChanged(
                     code, isPressed: HotkeyMonitor.isModifierPressed(keyCode: code, flags: flags))
             }
-            if let recorded {
-                hotkey = recorded
-                stopRecording()
-            }
+            if let recorded { assign(recorded) }
             return nil
         }
+    }
+
+    /// Swaps the hotkey with the monitor stopped, so a hold of the old one ends
+    /// instead of waiting for a release the new one never matches.
+    private func assign(_ newHotkey: Hotkey) {
+        engine.stopMonitoring()
+        hotkey = newHotkey
+        stopRecording()
+        engine.startMonitoring()
     }
 
     private func stopRecording() {

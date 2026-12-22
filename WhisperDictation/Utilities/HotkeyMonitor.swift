@@ -60,9 +60,11 @@ struct HotkeyCombo {
         }
         guard type == .keyDown else { return .passThrough }
         if isTriggerDown { return .swallow }
-        guard !isRepeat, isModifierDown, Self.hasNoOtherModifiers(flags, besides: [modifier]) else {
+        guard isModifierDown, Self.hasNoOtherModifiers(flags, besides: [modifier]) else {
             return .passThrough
         }
+        // Still held from recording it in Settings: not a new press.
+        if isRepeat { return .swallow }
         isTriggerDown = true
         isHeld = true
         return .press
@@ -162,7 +164,7 @@ final class HotkeyMonitor {
             options: .defaultTap,
             eventsOfInterest: CGEventMask(eventMask),
             callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
-                guard let userInfo else { return Unmanaged.passRetained(event) }
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
                 return monitor.handleEvent(type: type, event: event)
             },
@@ -237,9 +239,9 @@ final class HotkeyMonitor {
 
     /// What a key-down/up of a NON-modifier hotkey does. A held key autorepeats
     /// key-downs; those are swallowed so they never reach the focused app.
-    static func nonModifierDecision(isKeyDown: Bool, isHeld: Bool) -> NonModifierDecision {
+    static func nonModifierDecision(isKeyDown: Bool, isHeld: Bool, isRepeat: Bool = false) -> NonModifierDecision {
         switch (isKeyDown, isHeld) {
-        case (true, false): return .press
+        case (true, false): return isRepeat ? .swallow : .press
         case (true, true): return .swallow
         case (false, true): return .release
         case (false, false): return .passThrough
@@ -253,9 +255,10 @@ final class HotkeyMonitor {
         sourcePID == Int64(getpid())
     }
 
+    /// Returns the event unretained: the tap's caller owns it and releases it itself.
     func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if Self.isOwnEvent(sourcePID: event.getIntegerValueField(.eventSourceUnixProcessID)) {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
 
@@ -275,7 +278,7 @@ final class HotkeyMonitor {
             switch outcome {
             case .press, .release, .swallow: return nil
             case .passThrough, .pressAndPassThrough, .releaseAndPassThrough:
-                return Unmanaged.passRetained(event)
+                return Unmanaged.passUnretained(event)
             }
         }
 
@@ -301,7 +304,9 @@ final class HotkeyMonitor {
         } else {
             if keyCode == monitoredKeyCode, type == .keyDown || type == .keyUp {
                 os_unfair_lock_lock(lock)
-                let decision = Self.nonModifierDecision(isKeyDown: type == .keyDown, isHeld: isKeyHeld)
+                let decision = Self.nonModifierDecision(
+                    isKeyDown: type == .keyDown, isHeld: isKeyHeld,
+                    isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0)
                 switch decision {
                 case .press: isKeyHeld = true
                 case .release: isKeyHeld = false
@@ -323,7 +328,7 @@ final class HotkeyMonitor {
             }
         }
 
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
     }
 
     /// Device-dependent (sided) modifier bits, IOKit's NX_DEVICE*KEYMASK values:

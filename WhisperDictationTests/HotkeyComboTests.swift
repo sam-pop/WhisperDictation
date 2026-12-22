@@ -53,7 +53,9 @@ final class HotkeyComboModifierPlusKeyTests: XCTestCase {
     /// The recorder finishes while the keys are still down; their autorepeat must
     /// not start dictation the moment the monitor is back.
     func testAutorepeatNeverStartsDictation() {
-        XCTAssertEqual(send(.keyDown, space, flags(leftCtrl), repeating: true), .passThrough)
+        XCTAssertEqual(send(.keyDown, space, flags(leftCtrl), repeating: true), .swallow)
+        XCTAssertFalse(combo.reset())
+        XCTAssertEqual(send(.keyDown, space, [], repeating: true), .passThrough, "plain held Space still repeats")
     }
 
     /// Some keyboards/remappers report only the generic mask, no left/right bits.

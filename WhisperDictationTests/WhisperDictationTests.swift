@@ -912,6 +912,8 @@ final class HotkeyNonModifierDecisionTests: XCTestCase {
         XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: true, isHeld: true), .swallow)
         XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: false, isHeld: true), .release)
         XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: false, isHeld: false), .passThrough)
+        // Still held from recording it in Settings: not a new press.
+        XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: true, isHeld: false, isRepeat: true), .swallow)
     }
 }
 
