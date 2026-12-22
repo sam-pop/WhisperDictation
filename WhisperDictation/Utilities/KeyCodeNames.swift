@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Foundation
 
 /// Single source of truth for hotkey keycode → human-readable labels.
@@ -66,9 +67,10 @@ enum KeyCodeNames {
     /// Ordered quick-pick pills for the recorder: Right⌥, Left⌥, Right⌃, Left⌃, Fn.
     static let presets: [Key] = [61, 58, 62, 59, 63].compactMap { byCode[$0] }
 
-    /// Short label for the menu-bar status line. Unknown codes fall back to "key".
-    static func shortLabel(for code: Int) -> String {
-        byCode[code]?.short ?? "key"
+    /// Short label for the menu-bar status line. Unknown codes use
+    /// `layoutFallback`, then "key".
+    static func shortLabel(for code: Int, layoutFallback: (Int) -> String? = { _ in nil }) -> String {
+        byCode[code]?.short ?? layoutFallback(code) ?? "key"
     }
 
     /// Descriptive label for the recorder keycap. Unknown codes use `layoutFallback`
@@ -76,5 +78,34 @@ enum KeyCodeNames {
     static func descriptiveLabel(for code: Int, layoutFallback: (Int) -> String? = { _ in nil }) -> String {
         if let key = byCode[code] { return key.descriptive }
         return layoutFallback(code) ?? "Key \(code)"
+    }
+
+    static func shortLabel(for hotkey: Hotkey, layoutFallback: (Int) -> String? = { _ in nil }) -> String {
+        comboLabel(hotkey) { shortLabel(for: $0, layoutFallback: layoutFallback) }
+    }
+
+    static func descriptiveLabel(for hotkey: Hotkey, layoutFallback: (Int) -> String? = { _ in nil }) -> String {
+        comboLabel(hotkey) { descriptiveLabel(for: $0, layoutFallback: layoutFallback) }
+    }
+
+    /// "modifier + key", or just the key for a single-key hotkey.
+    private static func comboLabel(_ hotkey: Hotkey, label: (Int) -> String) -> String {
+        [hotkey.modifier, hotkey.keyCode].compactMap { $0 }.map(label).joined(separator: " + ")
+    }
+
+    /// The character `code` types on the current keyboard layout, e.g. "X".
+    static func layoutName(_ code: Int) -> String? {
+        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        guard let layoutDataRef = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let layoutData = unsafeBitCast(layoutDataRef, to: CFData.self)
+        let layout = unsafeBitCast(CFDataGetBytePtr(layoutData), to: UnsafePointer<UCKeyboardLayout>.self)
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length: Int = 0
+        let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
+                                     UInt32(LMGetKbdType()), UInt32(kUCKeyTranslateNoDeadKeysBit),
+                                     &deadKeyState, chars.count, &length, &chars)
+        guard status == noErr, length > 0 else { return nil }
+        return String(utf16CodeUnits: chars, count: length).uppercased()
     }
 }

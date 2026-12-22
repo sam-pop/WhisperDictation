@@ -217,10 +217,10 @@ private struct GeneralSection: View {
                 CardHeader(
                     "Hotkey",
                     subtitle: settings.hotkeyMode == .pushToTalk
-                        ? "Hold key to record, release to transcribe"
+                        ? "Hold to record, release to transcribe"
                         : "Press to start, press to stop — easier on the wrists"
                 )
-                HotkeyRecorder(keyCode: $settings.hotkeyKeyCode, colorScheme: colorScheme)
+                HotkeyRecorder(hotkey: $settings.hotkey, engine: engine, colorScheme: colorScheme)
 
                 Picker("Mode", selection: $settings.hotkeyMode) {
                     Text("Push-to-talk").tag(AppSettings.HotkeyMode.pushToTalk)
@@ -343,10 +343,12 @@ private struct GeneralSection: View {
 // MARK: - Hotkey Recorder
 
 private struct HotkeyRecorder: View {
-    @Binding var keyCode: Int
+    @Binding var hotkey: Hotkey
+    let engine: DictationEngine
     let colorScheme: ColorScheme
     @State private var isRecording = false
-    @State private var eventMonitors: [Any] = []
+    @State private var recording = HotkeyRecording()
+    @State private var eventMonitor: Any?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -381,12 +383,12 @@ private struct HotkeyRecorder: View {
                                     .fill(.white)
                                     .frame(width: 6, height: 6)
                                     .opacity(0.8)
-                                Text("Press any key...")
+                                Text("Press a key or two-key combo...")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.white)
                             }
                         } else {
-                            Text(keyName(for: keyCode))
+                            Text(KeyCodeNames.descriptiveLabel(for: hotkey, layoutFallback: KeyCodeNames.layoutName))
                                 .font(.system(size: 13, weight: .medium, design: .rounded))
                                 .foregroundStyle(.primary)
                         }
@@ -404,9 +406,9 @@ private struct HotkeyRecorder: View {
             // Quick pick pills
             HStack(spacing: 6) {
                 ForEach(KeyCodeNames.presets, id: \.code) { preset in
+                    let presetHotkey = Hotkey(keyCode: preset.code, modifier: nil)
                     Button {
-                        keyCode = preset.code
-                        stopRecording()
+                        assign(presetHotkey)
                     } label: {
                         Text(preset.pill)
                             .font(.system(size: 11, weight: .medium))
@@ -414,21 +416,26 @@ private struct HotkeyRecorder: View {
                             .padding(.vertical, 4)
                             .background(
                                 Capsule()
-                                    .fill(keyCode == preset.code
+                                    .fill(hotkey == presetHotkey
                                         ? Color.blue.opacity(0.15)
                                         : (colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)))
                             )
                             .overlay(
                                 Capsule()
-                                    .stroke(keyCode == preset.code ? Color.blue.opacity(0.4) : Color.clear, lineWidth: 1)
+                                    .stroke(hotkey == presetHotkey ? Color.blue.opacity(0.4) : Color.clear, lineWidth: 1)
                             )
-                            .foregroundStyle(keyCode == preset.code ? .blue : .secondary)
+                            .foregroundStyle(hotkey == presetHotkey ? .blue : .secondary)
                     }
                     .buttonStyle(.plain)
                 }
             }
         }
         .onDisappear { stopRecording() }
+        // Closing the window or switching apps ends recording; otherwise the global
+        // hotkey would stay off.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            stopRecording()
+        }
     }
 
     private func toggleRecording() {
@@ -437,46 +444,43 @@ private struct HotkeyRecorder: View {
 
     private func startRecording() {
         isRecording = true
-        let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            keyCode = Int(event.keyCode)
-            stopRecording()
-            return nil
-        }
-        let flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { event in
+        recording = HotkeyRecording()
+        // The global tap would swallow the current hotkey (and start dictating)
+        // before this monitor ever saw it.
+        engine.stopMonitoring()
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
+            // Dictation still being typed by this app is not a key press.
+            if let pid = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID),
+               HotkeyMonitor.isOwnEvent(sourcePID: pid) { return event }
             let code = Int(event.keyCode)
-            if KeyCodeNames.isModifier(code) {
-                keyCode = code
-                stopRecording()
+            let recorded: Hotkey?
+            if event.type == .keyDown {
+                recorded = recording.keyDown(code)
+            } else {
+                let flags = CGEventFlags(rawValue: UInt64(event.modifierFlags.rawValue))
+                recorded = recording.modifierChanged(
+                    code, isPressed: HotkeyMonitor.isModifierPressed(keyCode: code, flags: flags))
             }
+            if let recorded { assign(recorded) }
             return nil
         }
-        if let keyMonitor { eventMonitors.append(keyMonitor) }
-        if let flagsMonitor { eventMonitors.append(flagsMonitor) }
+    }
+
+    /// Swaps the hotkey with the monitor stopped, so a hold of the old one ends
+    /// instead of waiting for a release the new one never matches.
+    private func assign(_ newHotkey: Hotkey) {
+        engine.stopMonitoring()
+        hotkey = newHotkey
+        stopRecording()
+        engine.startMonitoring()
     }
 
     private func stopRecording() {
+        guard isRecording else { return }
         isRecording = false
-        for monitor in eventMonitors { NSEvent.removeMonitor(monitor) }
-        eventMonitors.removeAll()
-    }
-
-    private func keyName(for code: Int) -> String {
-        KeyCodeNames.descriptiveLabel(for: code, layoutFallback: keyCodeToString)
-    }
-
-    private func keyCodeToString(_ code: Int) -> String? {
-        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
-        guard let layoutDataRef = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let layoutData = unsafeBitCast(layoutDataRef, to: CFData.self)
-        let layout = unsafeBitCast(CFDataGetBytePtr(layoutData), to: UnsafePointer<UCKeyboardLayout>.self)
-        var deadKeyState: UInt32 = 0
-        var chars = [UniChar](repeating: 0, count: 4)
-        var length: Int = 0
-        let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
-                                     UInt32(LMGetKbdType()), UInt32(kUCKeyTranslateNoDeadKeysBit),
-                                     &deadKeyState, chars.count, &length, &chars)
-        guard status == noErr, length > 0 else { return nil }
-        return String(utf16CodeUnits: chars, count: length).uppercased()
+        if let eventMonitor { NSEvent.removeMonitor(eventMonitor) }
+        eventMonitor = nil
+        engine.startMonitoring()
     }
 }
 
