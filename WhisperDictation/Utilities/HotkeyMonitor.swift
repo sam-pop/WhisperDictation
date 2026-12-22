@@ -41,6 +41,7 @@ final class HotkeyMonitor {
 
     private var isKeyHeld = false
     private var combo = ComboMatcher()
+    private var isPaused = false
 
     init(onKeyDown: @escaping () -> Void, onKeyUp: @escaping () -> Void) {
         self.onKeyDown = onKeyDown
@@ -69,7 +70,8 @@ final class HotkeyMonitor {
             options: .defaultTap,
             eventsOfInterest: CGEventMask(eventMask),
             callback: { _, type, event, userInfo -> Unmanaged<CGEvent>? in
-                guard let userInfo else { return Unmanaged.passRetained(event) }
+                // Unretained: the caller owns the event; retaining it leaks every keystroke.
+                guard let userInfo else { return Unmanaged.passUnretained(event) }
                 let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(userInfo).takeUnretainedValue()
                 return monitor.handleEvent(type: type, event: event)
             },
@@ -119,11 +121,31 @@ final class HotkeyMonitor {
     private func releaseIfHeld() {
         os_unfair_lock_lock(lock)
         let wasHeld = isKeyHeld || combo.isHeld
+        if isKeyHeld, !isModifierKey { combo.consumedKey = Int(monitoredKeyCode) }
         isKeyHeld = false
         combo.isHeld = false
+        combo.isFnHeld = false  // its release may be lost; require a fresh press
         os_unfair_lock_unlock(lock)
         // Capture the closure, not self: stop() also runs from deinit.
         if wasHeld { DispatchQueue.main.async { [onKeyUp] in onKeyUp() } }
+    }
+
+    /// Let every key through while Settings records a hotkey or changes it. The tap
+    /// stays installed, so resuming can't fail.
+    func pause() {
+        releaseIfHeld()
+        os_unfair_lock_lock(lock)
+        isPaused = true
+        os_unfair_lock_unlock(lock)
+    }
+
+    /// - Parameter code: a regular key the recorder just took. It is still down, so
+    ///   its repeats and key-up are kept from the app.
+    func resume(swallowing code: Int? = nil) {
+        os_unfair_lock_lock(lock)
+        isPaused = false
+        if let code, !KeyCodeNames.isModifier(code) { combo.consumedKey = code }
+        os_unfair_lock_unlock(lock)
     }
 
     func stop() {
@@ -164,13 +186,19 @@ final class HotkeyMonitor {
         sourcePID == Int64(getpid())
     }
 
-    private func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+    /// Internal for tests; otherwise only the tap callback calls it.
+    func handleEvent(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         if Self.isOwnEvent(sourcePID: event.getIntegerValueField(.eventSourceUnixProcessID)) {
-            return Unmanaged.passRetained(event)
+            return Unmanaged.passUnretained(event)
         }
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
 
         let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
+        os_unfair_lock_lock(lock)
+        let paused = isPaused
+        os_unfair_lock_unlock(lock)
+        if paused { return Unmanaged.passUnretained(event) }
 
         let hotkey = AppSettings.shared.hotkey
         if hotkey.modifier != nil {
@@ -183,8 +211,14 @@ final class HotkeyMonitor {
             case .release: DispatchQueue.main.async { self.onKeyUp() }
             case nil: break
             }
-            return result.swallow ? nil : Unmanaged.passRetained(event)
+            return result.swallow ? nil : Unmanaged.passUnretained(event)
         }
+
+        // The rest of a key press that belonged to a previous hotkey.
+        os_unfair_lock_lock(lock)
+        let isTail = combo.consumeTail(type: type, keyCode: Int(keyCode), isRepeat: isRepeat)
+        os_unfair_lock_unlock(lock)
+        if isTail { return nil }
 
         if isModifierKey {
             if type == .flagsChanged && keyCode == monitoredKeyCode {
@@ -230,7 +264,7 @@ final class HotkeyMonitor {
             }
         }
 
-        return Unmanaged.passRetained(event)
+        return Unmanaged.passUnretained(event)
     }
 
     /// Press/release tracking for a two-key hotkey (held modifier + key, or two
@@ -240,16 +274,26 @@ final class HotkeyMonitor {
         struct Result: Equatable { var edge: Edge?; var swallow: Bool }
 
         var isHeld = false
-        /// The regular key's down was swallowed, so its repeats and up must be too,
-        /// even after the modifier is released. Otherwise it would start typing.
-        private var keyConsumed = false
+        /// A regular key whose down was swallowed, so its repeats and up must be too,
+        /// even after the modifier is released or the hotkey changed. Otherwise it
+        /// would start typing.
+        var consumedKey: Int?
         /// Fn's own state: macOS also sets the Fn flag on F-key and arrow events.
-        private var isFnHeld = false
+        var isFnHeld = false
+
+        /// True if the event is a repeat or the key-up of `consumedKey`.
+        mutating func consumeTail(type: CGEventType, keyCode: Int, isRepeat: Bool) -> Bool {
+            guard keyCode == consumedKey, type == .keyDown || type == .keyUp else { return false }
+            if type == .keyDown, isRepeat { return true }
+            consumedKey = nil  // up, or a fresh down whose up was missed
+            return type == .keyUp
+        }
 
         mutating func handle(type: CGEventType, keyCode: Int, flags: CGEventFlags,
                              isRepeat: Bool, hotkey: Hotkey) -> Result {
             guard let modifier = hotkey.modifier else { return Result(edge: nil, swallow: false) }
             if type == .flagsChanged, keyCode == 63 { isFnHeld = flags.contains(.maskSecondaryFn) }
+            let isTail = consumeTail(type: type, keyCode: keyCode, isRepeat: isRepeat)
             let modifierDown = isModifierPressed(keyCode: modifier, flags: flags) && (modifier != 63 || isFnHeld)
 
             switch type {
@@ -273,22 +317,20 @@ final class HotkeyMonitor {
 
             case .keyDown where keyCode == hotkey.keyCode:
                 let matches = modifierDown && hasNoExtraModifiers(flags, hotkey)
-                // A repeat never presses. An unconsumed one means the combo was just
-                // recorded and is still held: keep it from the app (⌘Q would quit).
-                if isRepeat { return Result(edge: nil, swallow: keyConsumed || matches) }
-                keyConsumed = matches
-                guard keyConsumed, !isHeld else { return Result(edge: nil, swallow: keyConsumed) }
+                if isRepeat { return Result(edge: nil, swallow: isTail) }  // a repeat never presses
+                guard matches else { return Result(edge: nil, swallow: false) }
+                consumedKey = keyCode
+                guard !isHeld else { return Result(edge: nil, swallow: true) }
                 isHeld = true
                 return Result(edge: .press, swallow: true)
 
             case .keyUp where keyCode == hotkey.keyCode:
-                let result = Result(edge: isHeld ? .release : nil, swallow: keyConsumed)
+                let result = Result(edge: isHeld ? .release : nil, swallow: isTail)
                 isHeld = false
-                keyConsumed = false
                 return result
 
             default:
-                return Result(edge: nil, swallow: false)
+                return Result(edge: nil, swallow: isTail)
             }
         }
 
@@ -315,6 +357,8 @@ final class HotkeyMonitor {
     /// Sided keys read their own device bit: the generic mask stays set while the
     /// OTHER side is held, so releasing the hotkey then was never seen. Sources
     /// that report no device bits for the family fall back to the generic mask.
+    /// ponytail: on such sources a Left+Right pair of one family fires on either key;
+    /// track each side's flagsChanged if that ever matters.
     static func isModifierPressed(keyCode code: Int, flags: CGEventFlags) -> Bool {
         if let bits = sidedModifierBits[code], flags.rawValue & bits.family != 0 {
             return flags.rawValue & bits.own != 0

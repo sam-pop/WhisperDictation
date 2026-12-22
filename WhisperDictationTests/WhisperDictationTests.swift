@@ -1002,12 +1002,77 @@ final class HotkeyComboTests: XCTestCase {
         }
     }
 
-    /// Right after recording a combo its key is still held and autorepeating. Those
-    /// repeats must neither start dictation nor reach the app (⌘Q would quit it).
-    func testAutorepeatOfUnpressedComboIsSwallowed() {
+    /// The app got the key's down, so it keeps the repeats when a modifier joins late.
+    func testRepeatsOfAnOrdinaryDownPassThrough() {
         var m = Matcher()
-        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, isRepeat: true, cmdSpace), .init(edge: nil, swallow: true))
-        XCTAssertEqual(send(&m, .keyDown, 49, [], isRepeat: true, cmdSpace), .init(edge: nil, swallow: false))
+        XCTAssertEqual(send(&m, .keyDown, 49, [], cmdSpace), .init(edge: nil, swallow: false))
+        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, isRepeat: true, cmdSpace), .init(edge: nil, swallow: false))
+    }
+
+    // MARK: Through the monitor
+
+    private func tap(_ m: HotkeyMonitor, _ type: CGEventType, _ code: CGKeyCode, _ flags: CGEventFlags,
+                     isRepeat: Bool = false) -> Bool {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: type != .keyUp)!
+        e.type = type
+        e.flags = flags
+        e.setIntegerValueField(.eventSourceUnixProcessID, value: 0)  // as hardware
+        e.setIntegerValueField(.keyboardEventAutorepeat, value: isRepeat ? 1 : 0)
+        return m.handleEvent(type: type, event: e) != nil
+    }
+
+    private func withHotkey(_ hotkey: Hotkey, _ body: (HotkeyMonitor) -> Void) {
+        let original = AppSettings.shared.hotkey
+        defer { AppSettings.shared.hotkey = original }
+        AppSettings.shared.hotkey = hotkey
+        body(HotkeyMonitor(onKeyDown: {}, onKeyUp: {}))
+    }
+
+    /// While Settings records, everything passes; the recorded key's tail does not
+    /// (repeats of a fresh ⌘Q would quit the app), even once the modifier is up.
+    func testPausePassesEventsAndResumeSwallowsRecordedKeysTail() {
+        withHotkey(cmdSpace) { m in
+            m.pause()
+            XCTAssertTrue(tap(m, .keyDown, 49, leftCmd))
+            m.resume(swallowing: 49)
+            XCTAssertFalse(tap(m, .keyDown, 49, leftCmd, isRepeat: true))
+            XCTAssertTrue(tap(m, .flagsChanged, 55, []))
+            XCTAssertFalse(tap(m, .keyDown, 49, [], isRepeat: true))
+            XCTAssertFalse(tap(m, .keyUp, 49, []))
+            XCTAssertFalse(tap(m, .keyDown, 49, leftCmd))  // next real press works
+        }
+    }
+
+    func testRebindingWhileHeldStillSwallowsOldKeysTail() {
+        withHotkey(cmdSpace) { m in
+            XCTAssertFalse(tap(m, .keyDown, 49, leftCmd))
+            m.pause()
+            AppSettings.shared.hotkey = Hotkey(keyCode: 61)
+            m.resume()
+            XCTAssertFalse(tap(m, .keyDown, 49, [], isRepeat: true))
+            XCTAssertFalse(tap(m, .keyUp, 49, []))
+            XCTAssertTrue(tap(m, .keyDown, 49, []))
+        }
+    }
+
+    /// Fn's release can be lost with the tap; afterwards F5 alone must not trigger.
+    func testPauseForgetsFn() {
+        withHotkey(Hotkey(keyCode: 96, modifier: 63)) { m in
+            _ = tap(m, .flagsChanged, 63, .maskSecondaryFn)
+            m.pause()
+            m.resume()
+            XCTAssertTrue(tap(m, .keyDown, 96, .maskSecondaryFn))
+        }
+    }
+
+    /// The tap's caller owns the event; returning it retained leaks one per keystroke.
+    func testForwardedEventIsNotOverRetained() {
+        withHotkey(cmdSpace) { m in
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: 2, keyDown: true)!
+            let before = CFGetRetainCount(e)
+            for _ in 0..<50 { _ = m.handleEvent(type: .keyDown, event: e) }
+            XCTAssertLessThan(CFGetRetainCount(e), before + 10)
+        }
     }
 
     /// macOS sets the Fn flag on F-keys and arrows by itself, so the flag alone is

@@ -406,12 +406,12 @@ private struct HotkeyRecorder: View {
             HStack(spacing: 6) {
                 ForEach(KeyCodeNames.presets, id: \.code) { preset in
                     Button {
-                        // Restarting the monitor releases the old hotkey if it is held;
-                        // its key-up would no longer match and dictation would stick.
-                        engine.stopMonitoring()
+                        // Pausing releases the old hotkey if it is held; its key-up would
+                        // no longer match and dictation would stick.
+                        engine.pauseHotkey()
                         hotkey = Hotkey(keyCode: preset.code)
                         stopRecording()
-                        engine.startMonitoring()
+                        engine.resumeHotkey()
                     } label: {
                         Text(preset.pill)
                             .font(.system(size: 11, weight: .medium))
@@ -454,9 +454,14 @@ private struct HotkeyRecorder: View {
         capture = HotkeyCapture()
         // The global tap swallows the current hotkey, which would hide it from the
         // recorder (and start dictation).
-        engine.stopMonitoring()
+        engine.pauseHotkey()
         let keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            finish(capture.keyDown(Int(event.keyCode)))
+            // Our own typing (a dictation that was finishing) is not a key press.
+            if HotkeyMonitor.isOwnEvent(sourcePID: event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) ?? 0) {
+                return event
+            }
+            // Nor is a key that was already down when recording began.
+            if !event.isARepeat { finish(capture.keyDown(Int(event.keyCode))) }
             return nil
         }
         let flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: [.flagsChanged]) { event in
@@ -474,15 +479,15 @@ private struct HotkeyRecorder: View {
     private func finish(_ captured: Hotkey?) {
         guard let captured else { return }
         hotkey = captured
-        stopRecording()
+        stopRecording(swallowing: captured.keyCode)
     }
 
-    private func stopRecording() {
+    private func stopRecording(swallowing code: Int? = nil) {
         guard isRecording else { return }
         isRecording = false
         for monitor in eventMonitors { NSEvent.removeMonitor(monitor) }
         eventMonitors.removeAll()
-        engine.startMonitoring()
+        engine.resumeHotkey(swallowing: code)
     }
 }
 
