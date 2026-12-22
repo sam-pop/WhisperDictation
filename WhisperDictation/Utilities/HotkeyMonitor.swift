@@ -148,9 +148,9 @@ final class HotkeyMonitor {
 
     /// What a key-down/up of a NON-modifier hotkey does. A held key autorepeats
     /// key-downs; those are swallowed so they never reach the focused app.
-    static func nonModifierDecision(isKeyDown: Bool, isHeld: Bool) -> NonModifierDecision {
+    static func nonModifierDecision(isKeyDown: Bool, isHeld: Bool, isRepeat: Bool = false) -> NonModifierDecision {
         switch (isKeyDown, isHeld) {
-        case (true, false): return .press
+        case (true, false): return isRepeat ? .swallow : .press
         case (true, true): return .swallow
         case (false, true): return .release
         case (false, false): return .passThrough
@@ -170,12 +170,13 @@ final class HotkeyMonitor {
         }
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
 
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
         let hotkey = AppSettings.shared.hotkey
         if hotkey.modifier != nil {
             os_unfair_lock_lock(lock)
             let result = combo.handle(type: type, keyCode: Int(keyCode), flags: event.flags,
-                                      isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-                                      hotkey: hotkey)
+                                      isRepeat: isRepeat, hotkey: hotkey)
             os_unfair_lock_unlock(lock)
             switch result.edge {
             case .press: DispatchQueue.main.async { self.onKeyDown() }
@@ -207,7 +208,7 @@ final class HotkeyMonitor {
         } else {
             if keyCode == monitoredKeyCode, type == .keyDown || type == .keyUp {
                 os_unfair_lock_lock(lock)
-                let decision = Self.nonModifierDecision(isKeyDown: type == .keyDown, isHeld: isKeyHeld)
+                let decision = Self.nonModifierDecision(isKeyDown: type == .keyDown, isHeld: isKeyHeld, isRepeat: isRepeat)
                 switch decision {
                 case .press: isKeyHeld = true
                 case .release: isKeyHeld = false
@@ -242,11 +243,14 @@ final class HotkeyMonitor {
         /// The regular key's down was swallowed, so its repeats and up must be too,
         /// even after the modifier is released. Otherwise it would start typing.
         private var keyConsumed = false
+        /// Fn's own state: macOS also sets the Fn flag on F-key and arrow events.
+        private var isFnHeld = false
 
         mutating func handle(type: CGEventType, keyCode: Int, flags: CGEventFlags,
                              isRepeat: Bool, hotkey: Hotkey) -> Result {
             guard let modifier = hotkey.modifier else { return Result(edge: nil, swallow: false) }
-            let modifierDown = isModifierPressed(keyCode: modifier, flags: flags)
+            if type == .flagsChanged, keyCode == 63 { isFnHeld = flags.contains(.maskSecondaryFn) }
+            let modifierDown = isModifierPressed(keyCode: modifier, flags: flags) && (modifier != 63 || isFnHeld)
 
             switch type {
             case .flagsChanged:
@@ -268,8 +272,11 @@ final class HotkeyMonitor {
                 return Result(edge: nil, swallow: false)
 
             case .keyDown where keyCode == hotkey.keyCode:
-                if isRepeat { return Result(edge: nil, swallow: keyConsumed) }
-                keyConsumed = modifierDown && hasNoExtraModifiers(flags, hotkey)
+                let matches = modifierDown && hasNoExtraModifiers(flags, hotkey)
+                // A repeat never presses. An unconsumed one means the combo was just
+                // recorded and is still held: keep it from the app (⌘Q would quit).
+                if isRepeat { return Result(edge: nil, swallow: keyConsumed || matches) }
+                keyConsumed = matches
                 guard keyConsumed, !isHeld else { return Result(edge: nil, swallow: keyConsumed) }
                 isHeld = true
                 return Result(edge: .press, swallow: true)

@@ -912,6 +912,8 @@ final class HotkeyNonModifierDecisionTests: XCTestCase {
         XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: true, isHeld: true), .swallow)
         XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: false, isHeld: true), .release)
         XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: false, isHeld: false), .passThrough)
+        // Still held from being recorded in Settings: must not start dictation.
+        XCTAssertEqual(HotkeyMonitor.nonModifierDecision(isKeyDown: true, isHeld: false, isRepeat: true), .swallow)
     }
 }
 
@@ -1000,10 +1002,24 @@ final class HotkeyComboTests: XCTestCase {
         }
     }
 
-    /// Right after recording a combo its key is still held and autorepeating.
-    func testAutorepeatNeverStartsDictation() {
+    /// Right after recording a combo its key is still held and autorepeating. Those
+    /// repeats must neither start dictation nor reach the app (⌘Q would quit it).
+    func testAutorepeatOfUnpressedComboIsSwallowed() {
         var m = Matcher()
-        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, isRepeat: true, cmdSpace), .init(edge: nil, swallow: false))
+        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, isRepeat: true, cmdSpace), .init(edge: nil, swallow: true))
+        XCTAssertEqual(send(&m, .keyDown, 49, [], isRepeat: true, cmdSpace), .init(edge: nil, swallow: false))
+    }
+
+    /// macOS sets the Fn flag on F-keys and arrows by itself, so the flag alone is
+    /// not proof that Fn is held.
+    func testFnComboNeedsPhysicalFn() {
+        let fnF5 = Hotkey(keyCode: 96, modifier: 63)
+        var m = Matcher()
+        XCTAssertEqual(send(&m, .keyDown, 96, .maskSecondaryFn, fnF5), .init(edge: nil, swallow: false))
+        _ = send(&m, .keyUp, 96, .maskSecondaryFn, fnF5)
+        _ = send(&m, .flagsChanged, 63, .maskSecondaryFn, fnF5)
+        XCTAssertEqual(send(&m, .keyDown, 96, .maskSecondaryFn, fnF5), .init(edge: .press, swallow: true))
+        XCTAssertEqual(send(&m, .flagsChanged, 63, [], fnF5), .init(edge: .release, swallow: false))
     }
 
     func testTwoModifiersEitherOrder() {

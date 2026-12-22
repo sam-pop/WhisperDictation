@@ -406,8 +406,12 @@ private struct HotkeyRecorder: View {
             HStack(spacing: 6) {
                 ForEach(KeyCodeNames.presets, id: \.code) { preset in
                     Button {
+                        // Restarting the monitor releases the old hotkey if it is held;
+                        // its key-up would no longer match and dictation would stick.
+                        engine.stopMonitoring()
                         hotkey = Hotkey(keyCode: preset.code)
                         stopRecording()
+                        engine.startMonitoring()
                     } label: {
                         Text(preset.pill)
                             .font(.system(size: 11, weight: .medium))
