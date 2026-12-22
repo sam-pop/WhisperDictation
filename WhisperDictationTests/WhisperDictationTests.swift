@@ -956,6 +956,120 @@ final class HotkeyModifierPressedTests: XCTestCase {
     }
 }
 
+// MARK: - Two-key hotkeys
+
+final class HotkeyComboTests: XCTestCase {
+    private typealias Matcher = HotkeyMonitor.ComboMatcher
+    private let cmdSpace = Hotkey(keyCode: 49, modifier: 55)   // Left Command + Space
+    private let cmdOption = Hotkey(keyCode: 58, modifier: 55)  // Left Command + Left Option
+    private let leftCmd = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x08)
+    private let rightCmd = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x10)
+    private let leftOpt = CGEventFlags(rawValue: CGEventFlags.maskAlternate.rawValue | 0x20)
+
+    private func send(_ m: inout Matcher, _ type: CGEventType, _ code: Int, _ flags: CGEventFlags,
+                      isRepeat: Bool = false, _ hotkey: Hotkey) -> Matcher.Result {
+        m.handle(type: type, keyCode: code, flags: flags, isRepeat: isRepeat, hotkey: hotkey)
+    }
+
+    func testModifierPlusKeyPressAndRelease() {
+        var m = Matcher()
+        XCTAssertEqual(send(&m, .flagsChanged, 55, leftCmd, cmdSpace), .init(edge: nil, swallow: false))
+        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, cmdSpace), .init(edge: .press, swallow: true))
+        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, isRepeat: true, cmdSpace), .init(edge: nil, swallow: true))
+        XCTAssertEqual(send(&m, .keyUp, 49, leftCmd, cmdSpace), .init(edge: .release, swallow: true))
+        XCTAssertEqual(send(&m, .flagsChanged, 55, [], cmdSpace), .init(edge: nil, swallow: false))
+    }
+
+    /// Letting go of the modifier first ends dictation, and the still-held key must
+    /// not start typing into the focused app.
+    func testModifierReleasedFirst() {
+        var m = Matcher()
+        _ = send(&m, .keyDown, 49, leftCmd, cmdSpace)
+        XCTAssertEqual(send(&m, .flagsChanged, 55, [], cmdSpace), .init(edge: .release, swallow: false))
+        XCTAssertEqual(send(&m, .keyDown, 49, [], isRepeat: true, cmdSpace), .init(edge: nil, swallow: true))
+        XCTAssertEqual(send(&m, .keyUp, 49, [], cmdSpace), .init(edge: nil, swallow: true))
+        XCTAssertEqual(send(&m, .keyDown, 49, [], cmdSpace), .init(edge: nil, swallow: false))
+    }
+
+    func testKeyAloneWrongSideOrExtraModifierPassThrough() {
+        let shift = CGEventFlags(rawValue: leftCmd.rawValue | CGEventFlags.maskShift.rawValue | 0x02)
+        for flags in [[], rightCmd, shift] as [CGEventFlags] {
+            var m = Matcher()
+            XCTAssertEqual(send(&m, .keyDown, 49, flags, cmdSpace), .init(edge: nil, swallow: false))
+            XCTAssertEqual(send(&m, .keyUp, 49, flags, cmdSpace), .init(edge: nil, swallow: false))
+        }
+    }
+
+    /// Right after recording a combo its key is still held and autorepeating.
+    func testAutorepeatNeverStartsDictation() {
+        var m = Matcher()
+        XCTAssertEqual(send(&m, .keyDown, 49, leftCmd, isRepeat: true, cmdSpace), .init(edge: nil, swallow: false))
+    }
+
+    func testTwoModifiersEitherOrder() {
+        let both = leftCmd.union(leftOpt)
+        for (first, firstFlags, second) in [(55, leftCmd, 58), (58, leftOpt, 55)] {
+            var m = Matcher()
+            XCTAssertNil(send(&m, .flagsChanged, first, firstFlags, cmdOption).edge)
+            // Modifier events always reach apps, so none is left looking stuck.
+            XCTAssertEqual(send(&m, .flagsChanged, second, both, cmdOption), .init(edge: .press, swallow: false))
+            XCTAssertEqual(send(&m, .flagsChanged, second, firstFlags, cmdOption), .init(edge: .release, swallow: false))
+            XCTAssertNil(send(&m, .flagsChanged, first, [], cmdOption).edge)
+        }
+    }
+
+    /// Releasing Shift out of ⌘⌥⇧ leaves exactly the combo down; that is not a press.
+    func testReleasingAnExtraModifierDoesNotPress() {
+        var m = Matcher()
+        let both = leftCmd.union(leftOpt)
+        XCTAssertNil(send(&m, .flagsChanged, 58, both.union(.maskShift), cmdOption).edge)
+        XCTAssertNil(send(&m, .flagsChanged, 56, both, cmdOption).edge)
+    }
+
+    // MARK: Recorder
+
+    func testCaptureCombos() {
+        var c = HotkeyCapture()
+        XCTAssertNil(c.modifierChanged(55, isDown: true))
+        XCTAssertEqual(c.keyDown(49), cmdSpace)
+
+        c = HotkeyCapture()
+        XCTAssertNil(c.modifierChanged(55, isDown: true))
+        XCTAssertEqual(c.modifierChanged(58, isDown: true), cmdOption)
+    }
+
+    func testCaptureSingleKeysStillWork() {
+        var c = HotkeyCapture()
+        XCTAssertEqual(c.keyDown(49), Hotkey(keyCode: 49))
+
+        c = HotkeyCapture()
+        XCTAssertNil(c.modifierChanged(61, isDown: false))  // was already held when recording began
+        XCTAssertNil(c.modifierChanged(61, isDown: true))
+        XCTAssertEqual(c.modifierChanged(61, isDown: false), Hotkey(keyCode: 61))
+
+        c = HotkeyCapture()
+        XCTAssertEqual(c.modifierChanged(57, isDown: true), Hotkey(keyCode: 57))  // Caps Lock: a toggle, never "held"
+    }
+
+    // MARK: Settings and labels
+
+    func testHotkeyRoundTripsAndSingleKeyClearsModifier() {
+        let settings = AppSettings.shared
+        let original = settings.hotkey
+        defer { settings.hotkey = original }
+        settings.hotkey = cmdSpace
+        XCTAssertEqual(settings.hotkey, cmdSpace)
+        settings.hotkey = Hotkey(keyCode: 61)
+        XCTAssertEqual(settings.hotkey, Hotkey(keyCode: 61))
+    }
+
+    func testComboLabels() {
+        XCTAssertEqual(KeyCodeNames.shortLabel(for: cmdSpace), "L⌘ + ␣")
+        XCTAssertEqual(KeyCodeNames.descriptiveLabel(for: cmdOption), "⌘  Left Command + ⌥  Left Option")
+        XCTAssertEqual(KeyCodeNames.shortLabel(for: Hotkey(keyCode: 61)), "R⌥")
+    }
+}
+
 // MARK: - WhisperBridge decode thread count
 
 /// Capped at 8: on GPU, 26 vs 8 threads measured identical (M3 Ultra); on CPU-only

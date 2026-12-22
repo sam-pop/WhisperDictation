@@ -2,6 +2,27 @@ import Cocoa
 import CoreGraphics
 import os
 
+/// Turns the Settings recorder's key events into a hotkey. A modifier alone can't be
+/// committed on key-down (it may be the first half of a combo), so it commits on
+/// release; anything pressed while it is held completes a two-key combo.
+struct HotkeyCapture {
+    private(set) var held: Int?
+
+    mutating func keyDown(_ code: Int) -> Hotkey? {
+        Hotkey(keyCode: code, modifier: held)
+    }
+
+    mutating func modifierChanged(_ code: Int, isDown: Bool) -> Hotkey? {
+        if code == 57 { return Hotkey(keyCode: code) }  // Caps Lock reports its lock state, not being held
+        if isDown {
+            if let held, held != code { return Hotkey(keyCode: code, modifier: held) }
+            held = code
+            return nil
+        }
+        return held == code ? Hotkey(keyCode: code) : nil
+    }
+}
+
 final class HotkeyMonitor {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
@@ -19,6 +40,7 @@ final class HotkeyMonitor {
     }
 
     private var isKeyHeld = false
+    private var combo = ComboMatcher()
 
     init(onKeyDown: @escaping () -> Void, onKeyUp: @escaping () -> Void) {
         self.onKeyDown = onKeyDown
@@ -86,20 +108,26 @@ final class HotkeyMonitor {
                 // key-up so DictationEngine can recover (otherwise it stays stuck in
                 // .recording for push-to-talk, or in `isHoldingForToggle = true` with a
                 // pending work item for toggle mode).
-                os_unfair_lock_lock(self.lock)
-                let wasHeld = self.isKeyHeld
-                self.isKeyHeld = false
-                os_unfair_lock_unlock(self.lock)
-                if wasHeld {
-                    DispatchQueue.main.async { self.onKeyUp() }
-                }
+                self.releaseIfHeld()
             }
         }
         RunLoop.main.add(timer, forMode: .common)
         watchdogTimer = timer
     }
 
+    /// Forget a held hotkey and deliver the key-up the tap will no longer see.
+    private func releaseIfHeld() {
+        os_unfair_lock_lock(lock)
+        let wasHeld = isKeyHeld || combo.isHeld
+        isKeyHeld = false
+        combo.isHeld = false
+        os_unfair_lock_unlock(lock)
+        // Capture the closure, not self: stop() also runs from deinit.
+        if wasHeld { DispatchQueue.main.async { [onKeyUp] in onKeyUp() } }
+    }
+
     func stop() {
+        releaseIfHeld()
         watchdogTimer?.invalidate()
         watchdogTimer = nil
         if let eventTap {
@@ -141,6 +169,21 @@ final class HotkeyMonitor {
             return Unmanaged.passRetained(event)
         }
         let keyCode = CGKeyCode(event.getIntegerValueField(.keyboardEventKeycode))
+
+        let hotkey = AppSettings.shared.hotkey
+        if hotkey.modifier != nil {
+            os_unfair_lock_lock(lock)
+            let result = combo.handle(type: type, keyCode: Int(keyCode), flags: event.flags,
+                                      isRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+                                      hotkey: hotkey)
+            os_unfair_lock_unlock(lock)
+            switch result.edge {
+            case .press: DispatchQueue.main.async { self.onKeyDown() }
+            case .release: DispatchQueue.main.async { self.onKeyUp() }
+            case nil: break
+            }
+            return result.swallow ? nil : Unmanaged.passRetained(event)
+        }
 
         if isModifierKey {
             if type == .flagsChanged && keyCode == monitoredKeyCode {
@@ -187,6 +230,69 @@ final class HotkeyMonitor {
         }
 
         return Unmanaged.passRetained(event)
+    }
+
+    /// Press/release tracking for a two-key hotkey (held modifier + key, or two
+    /// modifiers in either order). Pure, so it is testable without an event tap.
+    struct ComboMatcher {
+        enum Edge { case press, release }
+        struct Result: Equatable { var edge: Edge?; var swallow: Bool }
+
+        var isHeld = false
+        /// The regular key's down was swallowed, so its repeats and up must be too,
+        /// even after the modifier is released. Otherwise it would start typing.
+        private var keyConsumed = false
+
+        mutating func handle(type: CGEventType, keyCode: Int, flags: CGEventFlags,
+                             isRepeat: Bool, hotkey: Hotkey) -> Result {
+            guard let modifier = hotkey.modifier else { return Result(edge: nil, swallow: false) }
+            let modifierDown = isModifierPressed(keyCode: modifier, flags: flags)
+
+            switch type {
+            case .flagsChanged:
+                // Modifier events are never swallowed: an app that saw a modifier go
+                // down must see it come up.
+                let keyIsModifier = KeyCodeNames.isModifier(hotkey.keyCode)
+                let allDown = modifierDown && (!keyIsModifier || isModifierPressed(keyCode: hotkey.keyCode, flags: flags))
+                if isHeld, !allDown {
+                    isHeld = false
+                    return Result(edge: .release, swallow: false)
+                }
+                // Only one of the hotkey's own keys going down presses it, not an
+                // extra modifier being let go.
+                if !isHeld, keyIsModifier, allDown, keyCode == modifier || keyCode == hotkey.keyCode,
+                   hasNoExtraModifiers(flags, hotkey) {
+                    isHeld = true
+                    return Result(edge: .press, swallow: false)
+                }
+                return Result(edge: nil, swallow: false)
+
+            case .keyDown where keyCode == hotkey.keyCode:
+                if isRepeat { return Result(edge: nil, swallow: keyConsumed) }
+                keyConsumed = modifierDown && hasNoExtraModifiers(flags, hotkey)
+                guard keyConsumed, !isHeld else { return Result(edge: nil, swallow: keyConsumed) }
+                isHeld = true
+                return Result(edge: .press, swallow: true)
+
+            case .keyUp where keyCode == hotkey.keyCode:
+                let result = Result(edge: isHeld ? .release : nil, swallow: keyConsumed)
+                isHeld = false
+                keyConsumed = false
+                return result
+
+            default:
+                return Result(edge: nil, swallow: false)
+            }
+        }
+
+        /// ⌘S must not fire on ⌘⇧S. Fn is ignored: macOS also sets its flag for
+        /// arrow and function keys.
+        private func hasNoExtraModifiers(_ flags: CGEventFlags, _ hotkey: Hotkey) -> Bool {
+            let own = [hotkey.modifier, hotkey.keyCode].compactMap { $0 }
+            return [[54, 55], [56, 60], [58, 61], [59, 62]].allSatisfy { family in
+                family.contains(where: own.contains) || !family.contains { isModifierPressed(keyCode: $0, flags: flags) }
+            }
+        }
     }
 
     /// Device-dependent (sided) modifier bits, IOKit's NX_DEVICE*KEYMASK values:

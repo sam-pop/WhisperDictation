@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import Foundation
 
 /// Single source of truth for hotkey keycode → human-readable labels.
@@ -76,5 +77,35 @@ enum KeyCodeNames {
     static func descriptiveLabel(for code: Int, layoutFallback: (Int) -> String? = { _ in nil }) -> String {
         if let key = byCode[code] { return key.descriptive }
         return layoutFallback(code) ?? "Key \(code)"
+    }
+
+    /// Menu-bar label for a whole hotkey: "R⌥", "L⌘ + D".
+    static func shortLabel(for hotkey: Hotkey) -> String {
+        [hotkey.modifier, hotkey.keyCode].compactMap { $0 }
+            .map { byCode[$0]?.short ?? layoutLabel($0) ?? "key" }
+            .joined(separator: " + ")
+    }
+
+    /// Recorder keycap label for a whole hotkey.
+    static func descriptiveLabel(for hotkey: Hotkey) -> String {
+        [hotkey.modifier, hotkey.keyCode].compactMap { $0 }
+            .map { descriptiveLabel(for: $0, layoutFallback: layoutLabel) }
+            .joined(separator: " + ")
+    }
+
+    /// What the current keyboard layout prints for a key ("D", "F5" has none → nil).
+    static func layoutLabel(_ code: Int) -> String? {
+        let source = TISCopyCurrentKeyboardInputSource().takeRetainedValue()
+        guard let layoutDataRef = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let layoutData = unsafeBitCast(layoutDataRef, to: CFData.self)
+        let layout = unsafeBitCast(CFDataGetBytePtr(layoutData), to: UnsafePointer<UCKeyboardLayout>.self)
+        var deadKeyState: UInt32 = 0
+        var chars = [UniChar](repeating: 0, count: 4)
+        var length: Int = 0
+        let status = UCKeyTranslate(layout, UInt16(code), UInt16(kUCKeyActionDisplay), 0,
+                                     UInt32(LMGetKbdType()), UInt32(kUCKeyTranslateNoDeadKeysBit),
+                                     &deadKeyState, chars.count, &length, &chars)
+        guard status == noErr, length > 0 else { return nil }
+        return String(utf16CodeUnits: chars, count: length).uppercased()
     }
 }

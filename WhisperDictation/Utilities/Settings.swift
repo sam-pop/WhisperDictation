@@ -1,5 +1,12 @@
 import Foundation
 
+/// The dictation hotkey: one key, or one key plus a modifier held with it.
+struct Hotkey: Equatable {
+    var keyCode: Int
+    /// Sided modifier keycode that must be held too; nil for a single-key hotkey.
+    var modifier: Int? = nil
+}
+
 final class AppSettings: ObservableObject, @unchecked Sendable {
     static let shared = AppSettings()
 
@@ -13,6 +20,7 @@ final class AppSettings: ObservableObject, @unchecked Sendable {
 
     private enum Key: String {
         case hotkeyKeyCode
+        case hotkeyModifierKeyCode
         case hotkeyMode
         case toggleHoldDuration
         case selectedModel
@@ -31,8 +39,21 @@ final class AppSettings: ObservableObject, @unchecked Sendable {
     // MARK: - Properties
 
     var hotkeyKeyCode: Int {
-        get { defaults.object(forKey: Key.hotkeyKeyCode.rawValue) as? Int ?? 61 } // 61 = right Option
-        set { defaults.set(newValue, forKey: Key.hotkeyKeyCode.rawValue); objectWillChange.send() }
+        defaults.object(forKey: Key.hotkeyKeyCode.rawValue) as? Int ?? 61 // 61 = right Option
+    }
+
+    /// The full hotkey. Write through this, never the key code alone, so a stale
+    /// modifier can't survive a change to a single key.
+    var hotkey: Hotkey {
+        get {
+            let modifier = defaults.object(forKey: Key.hotkeyModifierKeyCode.rawValue) as? Int
+            return Hotkey(keyCode: hotkeyKeyCode, modifier: modifier.flatMap { KeyCodeNames.isModifier($0) ? $0 : nil })
+        }
+        set {
+            defaults.set(newValue.keyCode, forKey: Key.hotkeyKeyCode.rawValue)
+            defaults.set(newValue.modifier, forKey: Key.hotkeyModifierKeyCode.rawValue)
+            objectWillChange.send()
+        }
     }
 
     var hotkeyMode: HotkeyMode {
